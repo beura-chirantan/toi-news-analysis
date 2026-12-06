@@ -8,4 +8,5 @@ data/*.xlsx
 data/*.parquet
 data/*.csv.tmp
 outputs/raw/
+output/
 *.ipynb_checkpoints/

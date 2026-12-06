@@ -21,12 +21,14 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The dashboard loads the provided workbook from:
+The dashboard loads the provided workbook from the local project environment:
 
 `/Users/chiru/Downloads/TOI News Project/news.xlsx`
 
 There is no upload control. If the workbook is moved, update `DATA_CANDIDATES`
 in `app.py`.
+The full workbook is intentionally not committed to GitHub; `data/sample_news.csv`
+is a small schema example and is not used as the dashboard's production dataset.
 The expected columns are:
 
 | Column | Meaning |
