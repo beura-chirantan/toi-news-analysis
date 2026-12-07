@@ -64,3 +64,7 @@ def test_cluster_diagnostics_returns_elbow_and_animation_data():
     }
     assert set(diagnostics.evaluation["k"]) == {2, 3}
     assert set(diagnostics.animation["k"]) == {2, 3}
+    assert {"centroid_1", "centroid_2", "centroid_3"}.issubset(diagnostics.animation.columns)
+    for k, frame in diagnostics.animation.groupby("k"):
+        cluster_ids = sorted(frame["cluster"].astype(int).unique())
+        assert cluster_ids == list(range(int(k)))

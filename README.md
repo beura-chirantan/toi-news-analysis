@@ -21,14 +21,15 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The dashboard loads the provided workbook from the local project environment:
+The dashboard first loads the provided workbook from the local project environment:
 
 `/Users/chiru/Downloads/TOI News Project/news.xlsx`
 
 There is no upload control. If the workbook is moved, update `DATA_CANDIDATES`
-in `app.py`.
-The full workbook is intentionally not committed to GitHub; `data/sample_news.csv`
-is a small schema example and is not used as the dashboard's production dataset.
+in `app.py`. When that workbook is unavailable, the app falls back to the
+bundled `data/news.csv` dataset, then to the small schema example in
+`data/sample_news.csv`.
+The full workbook is intentionally not committed to GitHub.
 The expected columns are:
 
 | Column | Meaning |
@@ -45,6 +46,7 @@ toi_analysis.py        Cleaning, classification, coverage metrics, clustering
 scraper.py             Rate-limited archive/article scraper
 build_dataset.py       Convert scraper metadata into a flat CSV
 data/sample_news.csv   Small demo dataset
+data/news.csv          Bundled dataset used when the workbook is unavailable
 tests/                 Fast regression tests
 notebooks/              Place for cleaned, final notebooks
 outputs/figures/        Exported portfolio visuals

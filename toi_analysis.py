@@ -11,11 +11,13 @@ from dataclasses import dataclass
 import re
 from typing import Iterable
 
+import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import silhouette_score
+from sklearn.metrics.pairwise import euclidean_distances
 
 
 REQUIRED_COLUMNS = {"publish_date", "headline_category", "headline_text"}
@@ -226,13 +228,68 @@ def _elbow_candidate(evaluation: pd.DataFrame) -> int | None:
     return int(evaluation.iloc[int(distances.to_numpy().argmax())]["k"])
 
 
+def _align_cluster_labels(
+    previous_centers: np.ndarray | None,
+    previous_count: int,
+    labels: np.ndarray,
+    centers: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Keep cluster colours stable across k by matching centroids to the previous frame."""
+    if previous_centers is None or previous_count == 0:
+        order = np.argsort(centers[:, 0])
+        remapped_centers = centers[order]
+        mapping = {int(old): int(new) for new, old in enumerate(order)}
+        remapped_labels = np.array([mapping[int(label)] for label in labels], dtype=int)
+        return remapped_labels, remapped_centers
+
+    # Greedy nearest-centroid matching is enough for the small k values used here.
+    cost = euclidean_distances(previous_centers, centers)
+    mapping: dict[int, int] = {}
+    used_new: set[int] = set()
+    pairs = [
+        (float(cost[prev_id, new_id]), int(prev_id), int(new_id))
+        for prev_id in range(previous_centers.shape[0])
+        for new_id in range(centers.shape[0])
+    ]
+    for _, prev_id, new_id in sorted(pairs):
+        if prev_id in mapping.values() or new_id in used_new:
+            continue
+        mapping[new_id] = prev_id
+        used_new.add(new_id)
+        if len(used_new) == previous_centers.shape[0]:
+            break
+
+    next_id = previous_count
+    for new_id in range(len(centers)):
+        if new_id not in mapping:
+            mapping[new_id] = next_id
+            next_id += 1
+
+    remapped_labels = np.array([mapping[int(label)] for label in labels], dtype=int)
+    remapped_centers = np.zeros_like(centers)
+    for new_id, aligned_id in mapping.items():
+        remapped_centers[aligned_id] = centers[new_id]
+    return remapped_labels, remapped_centers
+
+
 def cluster_diagnostics(data: pd.DataFrame, max_k: int = 12, profile=None) -> ClusterDiagnostics:
     """Evaluate candidate k values and produce animated 3D city assignments."""
     grouped, vectorizer, matrix = profile or _city_text_profile(data)
     empty_projection = pd.DataFrame(columns=["city", "component_1", "component_2", "component_3", "articles"])
     empty_evaluation = pd.DataFrame(columns=["k", "inertia", "silhouette"])
     empty_animation = pd.DataFrame(
-        columns=["k", "city", "cluster", "component_1", "component_2", "component_3", "articles"]
+        columns=[
+            "k",
+            "city",
+            "cluster",
+            "component_1",
+            "component_2",
+            "component_3",
+            "articles",
+            "centroid_1",
+            "centroid_2",
+            "centroid_3",
+        ]
     )
     if len(grouped) < 3:
         return ClusterDiagnostics(empty_projection, empty_evaluation, empty_animation, None, None)
@@ -250,22 +307,39 @@ def cluster_diagnostics(data: pd.DataFrame, max_k: int = 12, profile=None) -> Cl
     max_candidate = min(max(2, int(max_k)), len(grouped) - 1)
     evaluation_rows = []
     animation_rows = []
+    previous_centers = None
+    previous_count = 0
+    padded_projection = np.pad(raw_projection, ((0, 0), (0, max(0, 3 - raw_projection.shape[1]))))
     for k in range(2, max_candidate + 1):
         model = KMeans(n_clusters=k, random_state=42, n_init=10)
-        labels = model.fit_predict(matrix)
-        score = float(silhouette_score(matrix, labels)) if len(grouped) > k else None
+        raw_labels = model.fit_predict(matrix)
+        score = float(silhouette_score(matrix, raw_labels)) if len(grouped) > k else None
         evaluation_rows.append({"k": k, "inertia": float(model.inertia_), "silhouette": score})
-        for city, label, coords, articles in zip(grouped.index, labels, raw_projection, counts):
-            padded = list(coords) + [0.0, 0.0, 0.0]
+
+        # Match centroids in the same 3D space used by the animation so colours stay coherent.
+        raw_centers_3d = np.vstack(
+            [padded_projection[raw_labels == cluster_id].mean(axis=0) for cluster_id in range(k)]
+        )
+        labels, centers_3d = _align_cluster_labels(
+            previous_centers, previous_count, raw_labels, raw_centers_3d
+        )
+        previous_centers = centers_3d
+        previous_count = k
+
+        for city, label, coords, articles in zip(grouped.index, labels, padded_projection, counts):
+            centroid = centers_3d[int(label)]
             animation_rows.append(
                 {
                     "k": k,
                     "city": city,
                     "cluster": str(int(label)),
-                    "component_1": padded[0],
-                    "component_2": padded[1],
-                    "component_3": padded[2],
+                    "component_1": float(coords[0]),
+                    "component_2": float(coords[1]),
+                    "component_3": float(coords[2]),
                     "articles": int(articles),
+                    "centroid_1": float(centroid[0]),
+                    "centroid_2": float(centroid[1]),
+                    "centroid_3": float(centroid[2]),
                 }
             )
 

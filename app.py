@@ -3,17 +3,36 @@
 from pathlib import Path
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 from toi_analysis import build_analysis, load_news
+
+CLUSTER_COLORS = (
+    "#4F46E5",  # indigo
+    "#B45309",  # amber
+    "#0F766E",  # teal
+    "#6366F1",
+    "#D97706",
+    "#14B8A6",
+    "#312E81",
+    "#92400E",
+    "#115E59",
+    "#818CF8",
+    "#F59E0B",
+    "#2DD4BF",
+)
 
 
 ROOT = Path(__file__).parent
 DATA_CANDIDATES = [
     Path("/Users/chiru/Downloads/TOI News Project/news.xlsx"),
     ROOT / "data" / "news.xlsx",
+    ROOT / "data" / "news.csv",
+    ROOT / "data" / "sample_news.csv",
 ]
 DATA_PATH = next((path for path in DATA_CANDIDATES if path.exists()), None)
 
@@ -73,6 +92,436 @@ def render_trend_chart(frame, value_field, value_title, title, chart_style, colo
         margin=dict(l=20, r=20, t=70, b=20),
     )
     st.plotly_chart(figure, use_container_width=True)
+
+
+
+
+
+
+def _moon_sizes(articles: pd.Series, minimum: float = 7.0, maximum: float = 16.0) -> np.ndarray:
+    values = articles.astype(float).to_numpy()
+    low, high = float(values.min()), float(values.max())
+    if high <= low:
+        return np.full(len(values), (minimum + maximum) / 2.0)
+    return minimum + (values - low) / (high - low) * (maximum - minimum)
+
+
+def _orbit_basis(normal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Build two orthonormal vectors spanning the orbital plane."""
+    normal = normal / (np.linalg.norm(normal) + 1e-9)
+    helper = np.array([0.0, 1.0, 0.0]) if abs(normal[1]) < 0.85 else np.array([1.0, 0.0, 0.0])
+    u = np.cross(normal, helper)
+    u = u / (np.linalg.norm(u) + 1e-9)
+    v = np.cross(normal, u)
+    v = v / (np.linalg.norm(v) + 1e-9)
+    return u, v
+
+
+def _ring_coords(center: np.ndarray, radius: float, u: np.ndarray, v: np.ndarray, points: int = 64):
+    angles = np.linspace(0, 2 * np.pi, points)
+    xs = center[0] + radius * (np.cos(angles) * u[0] + np.sin(angles) * v[0])
+    ys = center[1] + radius * (np.cos(angles) * u[1] + np.sin(angles) * v[1])
+    zs = center[2] + radius * (np.cos(angles) * u[2] + np.sin(angles) * v[2])
+    return xs.tolist() + [None], ys.tolist() + [None], zs.tolist() + [None]
+
+
+def _solar_layout(frame: pd.DataFrame, cities: list[str], phase: float = 0.0) -> pd.DataFrame:
+    """Place cluster suns at centroids and city moons on orbital rings."""
+    ordered = frame.set_index("city").reindex(cities).copy()
+    sun_pos = {}
+    ring_radius = {}
+    cohesion = {}
+    members = {}
+    for cluster_id, group in ordered.groupby("cluster"):
+        center = np.array(
+            [
+                float(group["centroid_1"].iloc[0]),
+                float(group["centroid_2"].iloc[0]),
+                float(group["centroid_3"].iloc[0]),
+            ]
+        )
+        dists = np.sqrt(
+            (group["component_1"] - center[0]) ** 2
+            + (group["component_2"] - center[1]) ** 2
+            + (group["component_3"] - center[2]) ** 2
+        )
+        mean_dist = float(dists.mean()) if len(dists) else 0.05
+        sun_pos[int(cluster_id)] = center
+        # Tighter vocabulary groups get smaller orbits.
+        ring_radius[int(cluster_id)] = max(0.08, mean_dist * 1.35 + 0.05)
+        cohesion[int(cluster_id)] = mean_dist
+        members[int(cluster_id)] = ", ".join(sorted(group.index.tolist()))
+
+    rows = []
+    for cluster_id, center in sun_pos.items():
+        # Face the orbital plane somewhat toward the origin for readable 3D rings.
+        normal = center if np.linalg.norm(center) > 1e-6 else np.array([0.0, 0.0, 1.0])
+        u, v = _orbit_basis(normal)
+        group_cities = [c for c in cities if int(ordered.loc[c, "cluster"]) == cluster_id]
+        n = max(1, len(group_cities))
+        radius = ring_radius[cluster_id]
+        for index, city in enumerate(group_cities):
+            angle = (2 * np.pi * index / n) + phase
+            pos = center + radius * (np.cos(angle) * u + np.sin(angle) * v)
+            dist = float(
+                np.sqrt(
+                    (ordered.loc[city, "component_1"] - center[0]) ** 2
+                    + (ordered.loc[city, "component_2"] - center[1]) ** 2
+                    + (ordered.loc[city, "component_3"] - center[2]) ** 2
+                )
+            )
+            # 0-100 fit score: closer to the real centroid => stronger cluster membership.
+            fit = 100.0 / (1.0 + 8.0 * dist)
+            rows.append(
+                {
+                    "city": city,
+                    "cluster": cluster_id,
+                    "articles": float(ordered.loc[city, "articles"]),
+                    "x": float(pos[0]),
+                    "y": float(pos[1]),
+                    "z": float(pos[2]),
+                    "sun_x": float(center[0]),
+                    "sun_y": float(center[1]),
+                    "sun_z": float(center[2]),
+                    "ring_radius": float(radius),
+                    "cohesion": float(cohesion[cluster_id]),
+                    "fit_score": float(fit),
+                    "members": members[cluster_id],
+                    "basis_u0": float(u[0]),
+                    "basis_u1": float(u[1]),
+                    "basis_u2": float(u[2]),
+                    "basis_v0": float(v[0]),
+                    "basis_v1": float(v[1]),
+                    "basis_v2": float(v[2]),
+                }
+            )
+    return pd.DataFrame(rows).set_index("city").reindex(cities).reset_index()
+
+
+def _solar_traces(
+    layout: pd.DataFrame,
+    cities: list[str],
+    max_cluster: int,
+    silhouette: float | None,
+    k_value: int,
+):
+    ordered = layout.set_index("city").reindex(cities)
+    colors = [CLUSTER_COLORS[int(c) % len(CLUSTER_COLORS)] for c in ordered["cluster"]]
+
+    moons = go.Scatter3d(
+        x=ordered["x"],
+        y=ordered["y"],
+        z=ordered["z"],
+        mode="markers+text",
+        text=[city if len(city) <= 10 else city[:8] + "…" for city in ordered.index],
+        textposition="top center",
+        textfont=dict(size=10, color="#E2E8F0"),
+        ids=list(ordered.index),
+        name="City moons",
+        showlegend=False,
+        customdata=np.stack(
+            [
+                ordered.index.to_numpy(),
+                ordered["articles"].to_numpy(),
+                ordered["cluster"].astype(int).to_numpy(),
+                ordered["fit_score"].to_numpy(),
+                ordered["cohesion"].to_numpy(),
+            ],
+            axis=-1,
+        ),
+        hovertemplate=(
+            "<b>%{customdata[0]}</b> · moon<br>"
+            "Orbiting sun / cluster %{customdata[2]}<br>"
+            "Membership fit score: %{customdata[3]:.1f} / 100<br>"
+            "Headlines: %{customdata[1]:,.0f}<br>"
+            "Cluster cohesion (avg dist): %{customdata[4]:.3f}"
+            "<extra></extra>"
+        ),
+        marker=dict(
+            size=_moon_sizes(ordered["articles"]),
+            color=colors,
+            opacity=0.95,
+            line=dict(width=1, color="rgba(226,232,240,0.7)"),
+            sizemode="diameter",
+        ),
+    )
+
+    # One ring + one sun slot per possible cluster id keeps animation morphing stable.
+    ring_x, ring_y, ring_z = [], [], []
+    sun_x, sun_y, sun_z = [], [], []
+    sun_color = []
+    sun_text = []
+    sun_custom = []
+    present = set(ordered["cluster"].astype(int))
+    for cluster_id in range(max_cluster + 1):
+        subset = ordered[ordered["cluster"].astype(int) == cluster_id]
+        color = CLUSTER_COLORS[cluster_id % len(CLUSTER_COLORS)]
+        if subset.empty:
+            sun_x.append(None)
+            sun_y.append(None)
+            sun_z.append(None)
+            sun_color.append(color)
+            sun_text.append("")
+            sun_custom.append([cluster_id, 0, 0.0, silhouette if silhouette is not None else -1, ""])
+            continue
+        center = np.array(
+            [float(subset["sun_x"].iloc[0]), float(subset["sun_y"].iloc[0]), float(subset["sun_z"].iloc[0])]
+        )
+        u = np.array(
+            [float(subset["basis_u0"].iloc[0]), float(subset["basis_u1"].iloc[0]), float(subset["basis_u2"].iloc[0])]
+        )
+        v = np.array(
+            [float(subset["basis_v0"].iloc[0]), float(subset["basis_v1"].iloc[0]), float(subset["basis_v2"].iloc[0])]
+        )
+        radius = float(subset["ring_radius"].iloc[0])
+        rx, ry, rz = _ring_coords(center, radius, u, v)
+        ring_x.extend(rx)
+        ring_y.extend(ry)
+        ring_z.extend(rz)
+        sun_x.append(center[0])
+        sun_y.append(center[1])
+        sun_z.append(center[2])
+        sun_color.append(color)
+        sun_text.append(f"Sun {cluster_id}")
+        sil = float(silhouette) if silhouette is not None else -1.0
+        sun_custom.append(
+            [
+                cluster_id,
+                int(len(subset)),
+                float(subset["cohesion"].iloc[0]),
+                sil,
+                str(subset["members"].iloc[0]),
+            ]
+        )
+
+    rings = go.Scatter3d(
+        x=ring_x,
+        y=ring_y,
+        z=ring_z,
+        mode="lines",
+        name="Orbit rings",
+        showlegend=True,
+        line=dict(color="rgba(148,163,184,0.55)", width=3),
+        hoverinfo="skip",
+    )
+    suns = go.Scatter3d(
+        x=sun_x,
+        y=sun_y,
+        z=sun_z,
+        mode="markers+text",
+        text=sun_text,
+        textposition="bottom center",
+        textfont=dict(size=12, color="#F8FAFC"),
+        name="Cluster suns",
+        customdata=sun_custom,
+        hovertemplate=(
+            "<b>Cluster sun %{customdata[0]}</b><br>"
+            "k = " + str(k_value) + "<br>"
+            "Cities in orbit: %{customdata[1]}<br>"
+            "Cohesion score (avg dist to sun): %{customdata[2]:.3f}<br>"
+            "Silhouette at this k: %{customdata[3]:.3f}<br>"
+            "Members: %{customdata[4]}"
+            "<extra>Lower cohesion = tighter vocabulary group. Higher silhouette = clearer separation.</extra>"
+        ),
+        marker=dict(
+            size=18,
+            color=sun_color,
+            opacity=1.0,
+            symbol="circle",
+            line=dict(width=2, color="#F8FAFC"),
+        ),
+    )
+
+    legend_traces = []
+    for cluster_id in range(max_cluster + 1):
+        legend_traces.append(
+            go.Scatter3d(
+                x=[None],
+                y=[None],
+                z=[None],
+                mode="markers",
+                name=f"Cluster {cluster_id}",
+                legendgroup=f"cluster-{cluster_id}",
+                showlegend=cluster_id in present,
+                marker=dict(size=9, color=CLUSTER_COLORS[cluster_id % len(CLUSTER_COLORS)]),
+                hoverinfo="skip",
+            )
+        )
+    return [moons, rings, suns, *legend_traces]
+
+
+def build_cluster_animation_figure(
+    animation: pd.DataFrame,
+    evaluation: pd.DataFrame | None = None,
+    orbit_phases: int = 12,
+) -> go.Figure:
+    """Dark-space solar system: cluster suns, city moons on rings; play shifts orbits as k changes."""
+    frame = animation.copy()
+    frame["k"] = frame["k"].astype(int)
+    frame["cluster"] = frame["cluster"].astype(int)
+    cities = sorted(frame["city"].unique())
+    k_values = sorted(frame["k"].unique())
+    max_cluster = int(frame["cluster"].max())
+    sil_map = {}
+    if evaluation is not None and not evaluation.empty:
+        sil_map = {
+            int(row.k): (None if pd.isna(row.silhouette) else float(row.silhouette))
+            for row in evaluation.itertuples(index=False)
+        }
+
+    frame_names = []
+    traces_by_name = {}
+    for k in k_values:
+        subset = frame[frame["k"] == k]
+        silhouette = sil_map.get(int(k))
+        for phase_index in range(orbit_phases):
+            phase = 2 * np.pi * phase_index / orbit_phases
+            name = f"{k}_{phase_index}"
+            layout = _solar_layout(subset, cities, phase=phase)
+            traces_by_name[name] = _solar_traces(layout, cities, max_cluster, silhouette, int(k))
+            frame_names.append(name)
+
+    first = frame_names[0]
+    figure = go.Figure(data=traces_by_name[first])
+    figure.frames = [go.Frame(name=name, data=traces_by_name[name]) for name in frame_names]
+
+    # Bounds from all moon/sun positions across first phases of each k.
+    sample = pd.concat(
+        [_solar_layout(frame[frame["k"] == k], cities, phase=0.0) for k in k_values],
+        ignore_index=True,
+    )
+    span_vals = pd.concat(
+        [sample["x"], sample["y"], sample["z"], sample["sun_x"], sample["sun_y"], sample["sun_z"]]
+    )
+    low, high = float(span_vals.min()), float(span_vals.max())
+    pad = (high - low) * 0.22 if high > low else 1.0
+    axis_range = [low - pad, high + pad]
+    axis_common = dict(
+        showbackground=True,
+        backgroundcolor="rgba(8,12,22,0.96)",
+        gridcolor="rgba(71,85,105,0.35)",
+        zerolinecolor="rgba(100,116,139,0.25)",
+        showspikes=False,
+        color="#94A3B8",
+        tickfont=dict(color="#64748B"),
+    )
+
+    slider_steps = []
+    for k in k_values:
+        slider_steps.append(
+            {
+                "method": "animate",
+                "label": str(k),
+                "args": [
+                    [f"{k}_0"],
+                    {
+                        "mode": "immediate",
+                        "frame": {"duration": 650, "redraw": True},
+                        "transition": {"duration": 650, "easing": "cubic-in-out"},
+                    },
+                ],
+            }
+        )
+
+    figure.update_layout(
+        title=dict(
+            text="Cluster solar system — moons shift to a new sun’s orbit when k changes",
+            x=0.01,
+            xanchor="left",
+            font=dict(size=18, color="#E2E8F0"),
+        ),
+        height=880,
+        margin=dict(l=0, r=10, t=70, b=10),
+        paper_bgcolor="#070B14",
+        plot_bgcolor="#070B14",
+        font=dict(color="#E2E8F0"),
+        legend=dict(
+            title=dict(text="Clusters", font=dict(color="#E2E8F0")),
+            yanchor="top",
+            y=0.98,
+            xanchor="left",
+            x=1.02,
+            bgcolor="rgba(15,23,42,0.92)",
+            bordercolor="rgba(51,65,85,1)",
+            borderwidth=1,
+            font=dict(color="#CBD5E1"),
+        ),
+        scene=dict(
+            aspectmode="cube",
+            bgcolor="#050814",
+            xaxis=dict(title=dict(text="Similarity axis 1", font=dict(color="#94A3B8")), range=axis_range, **axis_common),
+            yaxis=dict(title=dict(text="Similarity axis 2", font=dict(color="#94A3B8")), range=axis_range, **axis_common),
+            zaxis=dict(title=dict(text="Similarity axis 3", font=dict(color="#94A3B8")), range=axis_range, **axis_common),
+            camera=dict(eye=dict(x=1.75, y=1.45, z=1.15)),
+            uirevision="toi-solar-clusters",
+        ),
+        uirevision="toi-solar-clusters",
+        updatemenus=[
+            {
+                "type": "buttons",
+                "showactive": False,
+                "direction": "left",
+                "x": 0.0,
+                "y": 0.0,
+                "xanchor": "left",
+                "yanchor": "top",
+                "pad": {"t": 55},
+                "bgcolor": "#1E293B",
+                "bordercolor": "#334155",
+                "font": {"color": "#E2E8F0"},
+                "buttons": [
+                    {
+                        "label": "▶ Orbit / play k",
+                        "method": "animate",
+                        "args": [
+                            None,
+                            {
+                                "frame": {"duration": 180, "redraw": True},
+                                "transition": {"duration": 160, "easing": "linear"},
+                                "fromcurrent": True,
+                                "mode": "immediate",
+                            },
+                        ],
+                    },
+                    {
+                        "label": "❚❚ Pause",
+                        "method": "animate",
+                        "args": [
+                            [None],
+                            {
+                                "frame": {"duration": 0, "redraw": False},
+                                "transition": {"duration": 0},
+                                "mode": "immediate",
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+        sliders=[
+            {
+                "active": 0,
+                "x": 0.2,
+                "len": 0.68,
+                "y": 0.0,
+                "pad": {"t": 55},
+                "bgcolor": "#1E293B",
+                "bordercolor": "#334155",
+                "tickcolor": "#94A3B8",
+                "font": {"color": "#CBD5E1"},
+                "currentvalue": {
+                    "prefix": "Suns / clusters k = ",
+                    "visible": True,
+                    "xanchor": "center",
+                    "font": {"size": 15, "color": "#F8FAFC"},
+                },
+                "transition": {"duration": 650, "easing": "cubic-in-out"},
+                "steps": slider_steps,
+            }
+        ],
+    )
+    return figure
+
 
 
 if DATA_PATH is None:
@@ -369,85 +818,29 @@ with tab_cluster:
             f"Best silhouette candidate: k={diagnostics.silhouette_k}. "
             f"The membership table uses k={summary_k}."
         )
-        st.subheader("3. Animated 3D city clusters")
+        st.subheader("3. Cluster solar system")
         st.write(
-            "Press Play or drag the k slider. Each frame recalculates the city assignments for a different number of groups. "
-            "Each dot is a city; dot size is headline count."
+            f"Dark-space view of **{diagnostics.animation['city'].nunique()} cities**. "
+            "Each **sun** is a cluster. Each **moon** is a city orbiting that sun. "
+            "Ring size reflects how tight the group is. Press **Orbit / play k** to watch moons "
+            "orbit, then migrate to a new sun when k changes. "
+            "**Hover a sun** for cohesion + silhouette scores; **hover a moon** for membership fit."
         )
-        animation = diagnostics.animation.copy()
-        cluster_ids = sorted(animation["cluster"].unique(), key=int)
-        cluster_palette = px.colors.qualitative.Dark24
-        cluster_color_map = {
-            cluster_id: cluster_palette[index % len(cluster_palette)]
-            for index, cluster_id in enumerate(cluster_ids)
-        }
-        figure_3d = px.scatter_3d(
-            animation,
-            x="component_1",
-            y="component_2",
-            z="component_3",
-            color="cluster",
-            animation_frame="k",
-            animation_group="city",
-            hover_name="city",
-            size="articles",
-            color_discrete_map=cluster_color_map,
-            labels={
-                "component_1": "Text component 1",
-                "component_2": "Text component 2",
-                "component_3": "Text component 3",
-                "cluster": "Cluster",
-                "articles": "Headline count",
-                "k": "Number of clusters",
-            },
-            title="Animated 3D city similarity explorer",
+        figure_clusters = build_cluster_animation_figure(
+            diagnostics.animation,
+            evaluation=diagnostics.evaluation,
         )
-        figure_3d.update_layout(
-            height=760,
-            margin=dict(l=0, r=0, t=70, b=0),
-            legend_title_text="Cluster",
-            uirevision="toi-cluster-space",
-            scene=dict(
-                aspectmode="cube",
-                uirevision="toi-cluster-space",
-                camera=dict(eye=dict(x=1.45, y=1.45, z=1.2)),
-                xaxis=dict(
-                    range=[
-                        float(animation["component_1"].min()),
-                        float(animation["component_1"].max()),
-                    ]
-                ),
-                yaxis=dict(
-                    range=[
-                        float(animation["component_2"].min()),
-                        float(animation["component_2"].max()),
-                    ]
-                ),
-                zaxis=dict(
-                    range=[
-                        float(animation["component_3"].min()),
-                        float(animation["component_3"].max()),
-                    ]
-                ),
-            ),
-            transition=dict(duration=0),
+        st.plotly_chart(
+            figure_clusters,
+            use_container_width=True,
+            config={"displayModeBar": True, "scrollZoom": True},
         )
-        for menu in figure_3d.layout.updatemenus or []:
-            for button in menu.buttons or []:
-                if button.method == "animate":
-                    button.args = (
-                        button.args[0],
-                        {
-                            "frame": {"duration": 700, "redraw": False},
-                            "transition": {"duration": 0},
-                            "mode": "immediate",
-                            "fromcurrent": True,
-                        },
-                    )
-        for slider in figure_3d.layout.sliders or []:
-            slider.transition = {"duration": 0}
-        st.plotly_chart(figure_3d, use_container_width=True)
-        st.caption("The 3D axes are mathematical text components; they do not represent latitude, longitude, or crime severity.")
+        st.caption(
+            "Accent colours match the dashboard (indigo / amber / teal). "
+            "Sun positions come from vocabulary centroids. "
+            "Cohesion = average distance to the sun (lower is tighter). "
+            "Fit score = how strongly a city belongs to its current sun (higher is better)."
+        )
 
         st.subheader(f"City membership for the elbow-selected k={summary_k}")
         st.dataframe(
