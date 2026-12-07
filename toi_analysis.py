@@ -8,6 +8,7 @@ city clustering in one testable place.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib.util
 import re
 from typing import Iterable
 
@@ -113,12 +114,18 @@ def keyword_classify(texts: Iterable[str]) -> pd.DataFrame:
 
 
 def bart_classify(texts: Iterable[str]) -> pd.DataFrame:
-    """Optional BART zero-shot classifier for a binary crime/other decision."""
+    """BART zero-shot classifier for a binary crime/other decision."""
     try:
         from transformers import pipeline
     except ImportError as exc:
-        raise RuntimeError("Install optional dependencies with: pip install transformers torch") from exc
-    classifier = pipeline("zero-shot-classification", model="facebook/bart-large-mnli")
+        raise RuntimeError("BART dependencies are unavailable. Run: pip install -r requirements.txt") from exc
+    try:
+        classifier = pipeline("zero-shot-classification", model="facebook/bart-large-mnli")
+    except Exception as exc:
+        raise RuntimeError(
+            "The BART model could not be loaded. Check your internet connection and Hugging Face access, "
+            "then restart the app."
+        ) from exc
     rows = []
     for result in classifier(list(texts), candidate_labels=["criminal", "other"], multi_label=False):
         rows.append(
@@ -129,6 +136,11 @@ def bart_classify(texts: Iterable[str]) -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows)
+
+
+def bart_dependencies_available() -> bool:
+    """Return whether the packages needed by the BART classifier are installed."""
+    return all(importlib.util.find_spec(package) is not None for package in ("transformers", "torch"))
 
 
 def _city_text_profile(data: pd.DataFrame):

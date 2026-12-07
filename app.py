@@ -9,7 +9,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from toi_analysis import build_analysis, load_news
+from toi_analysis import bart_dependencies_available, build_analysis, load_news
 
 CLUSTER_COLORS = (
     "#4F46E5",  # indigo
@@ -81,8 +81,6 @@ def render_trend_chart(frame, value_field, value_title, title, chart_style, colo
     }
     if chart_style == "Bar":
         figure = px.bar(frame, **common, color_discrete_sequence=[color], title=title)
-    elif chart_style == "Area":
-        figure = px.area(frame, **common, color_discrete_sequence=[color], title=title)
     else:
         figure = px.line(frame, **common, markers=True, color_discrete_sequence=[color], title=title)
     figure.update_layout(
@@ -542,9 +540,14 @@ st.caption("This dashboard measures media coverage. It does not measure actual c
 st.sidebar.header("Controls")
 classifier_choice = st.sidebar.radio(
     "Crime identification method",
-    ["Keyword matching", "BART zero-shot model"],
+    ["Keyword matching", "BART zero-shot model"] if bart_dependencies_available() else ["Keyword matching"],
     help="Keyword matching is fast and transparent. BART is experimental and should be manually validated.",
 )
+if not bart_dependencies_available():
+    st.sidebar.info(
+        "BART zero-shot is currently unavailable because its packages are not installed. "
+        "Run `pip install -r requirements.txt`, then restart the app to enable it."
+    )
 method = "bart" if classifier_choice == "BART zero-shot model" else "keyword"
 
 dataset_min = news["date"].min().date()
@@ -692,7 +695,7 @@ with tab_time:
         "Crime labels by year",
     ]
     trend_choice = st.selectbox("Trend measure", trend_options)
-    chart_style = st.radio("Chart style", ["Line", "Bar", "Area"], horizontal=True)
+    chart_style = st.radio("Chart style", ["Line", "Bar"], horizontal=True)
 
     if trend_choice == "Total headlines by year":
         render_trend_chart(
@@ -747,8 +750,6 @@ with tab_time:
                 }
                 if chart_style == "Bar":
                     figure = px.bar(label_data, barmode="group", **chart_kwargs)
-                elif chart_style == "Area":
-                    figure = px.area(label_data, **chart_kwargs)
                 else:
                     figure = px.line(label_data, markers=True, **chart_kwargs)
                 figure.update_layout(

@@ -1,6 +1,6 @@
 import pandas as pd
 
-from toi_analysis import build_analysis, clean_news, cluster_diagnostics, keyword_classify
+from toi_analysis import bart_dependencies_available, build_analysis, clean_news, cluster_diagnostics, keyword_classify
 
 
 def frame():
@@ -29,6 +29,10 @@ def test_keyword_classification_is_explainable():
     result = keyword_classify(["Police investigate murder case", "New bus route opens"])
     assert result.loc[0, "crime_label"] == "Murder/Homicide"
     assert result.loc[1, "crime_label"] == "Other"
+
+
+def test_bart_dependency_probe_returns_a_boolean():
+    assert isinstance(bart_dependencies_available(), bool)
 
 
 def test_build_analysis_returns_city_summary_and_clusters():
