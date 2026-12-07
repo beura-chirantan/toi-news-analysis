@@ -9,7 +9,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from toi_analysis import bart_dependencies_available, build_analysis, load_news
+from toi_analysis import build_analysis, load_news
 
 CLUSTER_COLORS = (
     "#4F46E5",  # indigo
@@ -44,11 +44,11 @@ def load_hardcoded_dataset(path: str) -> pd.DataFrame:
     return load_news(Path(path))
 
 
-@st.cache_data(show_spinner="Running the selected analysis...")
-def analyse_cached(path: str, start_iso: str, end_iso: str, method: str):
+@st.cache_data(show_spinner="Running the keyword analysis...")
+def analyse_cached(path: str, start_iso: str, end_iso: str):
     frame = load_hardcoded_dataset(path)
     selected = frame[frame["date"].between(pd.Timestamp(start_iso), pd.Timestamp(end_iso))].copy()
-    return build_analysis(selected, city_only=True, method=method)
+    return build_analysis(selected, city_only=True)
 
 
 def render_city_bar(frame, value_field, value_title, title, description, color):
@@ -538,17 +538,9 @@ st.write("Explore what Times of India headlines covered across cities, crime ind
 st.caption("This dashboard measures media coverage. It does not measure actual crime incidence or crime rates.")
 
 st.sidebar.header("Controls")
-classifier_choice = st.sidebar.radio(
-    "Crime identification method",
-    ["Keyword matching", "BART zero-shot model"] if bart_dependencies_available() else ["Keyword matching"],
-    help="Keyword matching is fast and transparent. BART is experimental and should be manually validated.",
-)
-if not bart_dependencies_available():
-    st.sidebar.info(
-        "BART zero-shot is currently unavailable because its packages are not installed. "
-        "Run `pip install -r requirements.txt`, then restart the app to enable it."
-    )
-method = "bart" if classifier_choice == "BART zero-shot model" else "keyword"
+st.sidebar.markdown("**Crime identification method**")
+st.sidebar.success("Keyword matching")
+st.sidebar.caption("Transparent rule-based matching using the project's crime keyword dictionary.")
 
 dataset_min = news["date"].min().date()
 dataset_max = news["date"].max().date()
@@ -580,7 +572,6 @@ try:
         str(DATA_PATH),
         pd.Timestamp(start_date).isoformat(),
         pd.Timestamp(end_date).isoformat(),
-        method,
     )
 except RuntimeError as exc:
     st.error(str(exc))
@@ -619,8 +610,7 @@ with tab_start:
     with st.expander("How to use the controls", expanded=True):
         st.markdown(
             """
-            - **Keyword matching:** checks headlines for transparent crime-related words. Use this for the full dataset.
-            - **BART zero-shot model:** compares each headline with “criminal” and “other”. It is slower and needs validation.
+            - **Keyword matching:** checks headlines for transparent crime-related words. This is the classifier used throughout the dashboard.
             - **Publication date range:** filters every result using the complete selected dates.
             - **Explore clusters:** compares every candidate group count with elbow and silhouette diagnostics, then uses the elbow candidate for the membership table.
             """

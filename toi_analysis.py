@@ -8,7 +8,6 @@ city clustering in one testable place.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import importlib.util
 import re
 from typing import Iterable
 
@@ -111,36 +110,6 @@ def keyword_classify(texts: Iterable[str]) -> pd.DataFrame:
             "crime_method": "keyword",
         }
     )
-
-
-def bart_classify(texts: Iterable[str]) -> pd.DataFrame:
-    """BART zero-shot classifier for a binary crime/other decision."""
-    try:
-        from transformers import pipeline
-    except ImportError as exc:
-        raise RuntimeError("BART dependencies are unavailable. Run: pip install -r requirements.txt") from exc
-    try:
-        classifier = pipeline("zero-shot-classification", model="facebook/bart-large-mnli")
-    except Exception as exc:
-        raise RuntimeError(
-            "The BART model could not be loaded. Check your internet connection and Hugging Face access, "
-            "then restart the app."
-        ) from exc
-    rows = []
-    for result in classifier(list(texts), candidate_labels=["criminal", "other"], multi_label=False):
-        rows.append(
-            {
-                "crime_label": result["labels"][0].title(),
-                "crime_score": float(result["scores"][0]),
-                "crime_method": "bart-zero-shot",
-            }
-        )
-    return pd.DataFrame(rows)
-
-
-def bart_dependencies_available() -> bool:
-    """Return whether the packages needed by the BART classifier are installed."""
-    return all(importlib.util.find_spec(package) is not None for package in ("transformers", "torch"))
 
 
 def _city_text_profile(data: pd.DataFrame):
@@ -366,12 +335,11 @@ def cluster_diagnostics(data: pd.DataFrame, max_k: int = 12, profile=None) -> Cl
 def build_analysis(
     df: pd.DataFrame,
     city_only: bool = True,
-    method: str = "keyword",
     cluster_k: int | None = None,
 ) -> AnalysisResult:
-    """Run classification, coverage summaries, terms, and exploratory clustering."""
+    """Run keyword classification, coverage summaries, terms, and clustering."""
     data = df[df["is_valid_city"]].copy() if city_only else df.copy()
-    predictions = bart_classify(data["headline_text"]) if method == "bart" else keyword_classify(data["headline_text"])
+    predictions = keyword_classify(data["headline_text"])
     data = pd.concat([data.reset_index(drop=True), predictions], axis=1)
     data["is_criminal"] = data["crime_label"].eq("Criminal") | data["crime_label"].ne("Other")
 

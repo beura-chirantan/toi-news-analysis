@@ -7,7 +7,7 @@ The project measures **news coverage**, not real-world crime incidence.
 
 1. Scrape permitted TOI archive pages and preserve source article HTML and metadata.
 2. Normalize dates and headline text, remove exact duplicates, and isolate valid city categories.
-3. Classify crime-related coverage using keyword matching or BART zero-shot classification.
+3. Classify crime-related coverage using transparent keyword matching.
 4. Compare coverage by city and year using counts and coverage shares.
 5. Extract city-level TF-IDF terms and group similar city profiles with K-Means and a 2D SVD projection.
 6. Explore the results in the Streamlit dashboard.
@@ -65,21 +65,8 @@ and derived summary outputs.
 - Headlines measure editorial attention; they are not police records.
 - “Crime coverage share” is not a crime rate because there is no population denominator.
 - Keyword matching is an explainable rule-based indicator, not a calibrated probability model.
-- BART zero-shot labels require manual validation and should be reported with confidence scores.
 - City clusters are exploratory. A low silhouette score means the grouping is weak, not that cities are objectively similar.
 - Sparse periods and changes in TOI publishing practices can change apparent trends.
-
-## BART mode
-
-```bash
-pip install -r requirements.txt
-```
-
-After restarting the dashboard, select `BART zero-shot model`. If its packages are not available,
-the dashboard keeps the control on Keyword matching and explains how to enable BART instead of
-crashing. The first BART run may download the model from Hugging Face. For a research-grade result,
-manually label a validation sample and report precision, recall, and F1 before presenting model
-outputs as findings.
 
 ## Deployment
 
